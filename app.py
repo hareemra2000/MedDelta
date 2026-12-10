@@ -25,11 +25,11 @@ except ImportError:  # keeps the UI alive if the dependency is missing
 # Config
 # --------------------------------------------------------------------------
 APP_NAME = "MedDelta"
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
-MODEL_CHOICES = [
-    "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant",
-]
+DEFAULT_MODEL = "openai/gpt-oss-120b"
+# Used only if the live model list can't be fetched.
+MODEL_CHOICES = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+# Skip non-chat models when listing what the API key can access.
+NON_CHAT_HINTS = ("whisper", "tts", "guard", "orpheus", "embed", "compound")
 
 EMERGENCY_TERMS = [
     "chest pain", "can't breathe", "cannot breathe", "trouble breathing",
@@ -125,8 +125,23 @@ def get_client(api_key: str):
 
 
 API_KEY = get_secret("GROQ_API_KEY")
-configured_model = get_secret("GROQ_MODEL", DEFAULT_MODEL)
-models = list(dict.fromkeys([configured_model] + MODEL_CHOICES))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def list_chat_models(api_key: str) -> list[str]:
+    """Ask Groq which models this key can use right now."""
+    try:
+        ids = [m.id for m in get_client(api_key).models.list().data]
+    except Exception:
+        return []
+    return sorted(i for i in ids if not any(h in i.lower() for h in NON_CHAT_HINTS))
+
+
+live_models = list_chat_models(API_KEY) if (API_KEY and Groq) else []
+preferred = get_secret("GROQ_MODEL", DEFAULT_MODEL)
+pool = live_models or MODEL_CHOICES
+# Put the preferred model first only if it is actually available.
+models = ([preferred] if preferred in pool else []) + [m for m in pool if m != preferred]
 
 
 def ask_groq(messages: list[dict], model: str, temperature: float = 0.3) -> str:
@@ -142,7 +157,7 @@ def ask_groq(messages: list[dict], model: str, temperature: float = 0.3) -> str:
             model=model,
             messages=[{"role": "system", "content": SYSTEM_PROMPT}] + messages,
             temperature=temperature,
-            max_tokens=900,
+            max_tokens=2500,  # headroom for reasoning models
         )
         return resp.choices[0].message.content or ""
     except Exception as exc:  # network, auth, rate limit, bad model name
